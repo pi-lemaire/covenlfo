@@ -12,6 +12,17 @@
 
 
 
+
+
+
+#define __DEBUG__MODE__
+
+// version of the soft for the original hardware: sync is performed through an analogread
+#define __SYNC_IS_ANALOG_READ_
+
+
+
+
 // phasor value for 1 hz given the 48 MHz PWM value / 9 bits
 constexpr uint32_t HZPHASOR = 91625;
 // original value : #define HZPHASOR 91183
@@ -23,8 +34,9 @@ constexpr uint32_t HZPHASOR = 91625;
 // we want phasor to reach the long unsigned int overflow after one increment every TCC0 interrupt
 // long unsigned int max is 2^32-1 = 4294967295. It starts from 0 so it's actually 4294967296 values
 // so HZPhasor is 4294967296 / 46875 = 91625.97
-// we round to the lower value because it's probably better to have the clock lagging
-// back slightly behind the sync pulse when in sync
+// we round to the lower value because it's probably better to have the master clock lagging
+// slightly behind the sync pulse when in sync
+
 
 constexpr uint8_t TRIGGER_LENGTH = 118;
 // what we want is to set counters in the main loop so that a trigger is 2.5ms long
@@ -187,42 +199,18 @@ FlashStorage(wave_storage, int);
 FlashStorage(init_storage, char);
 
 
-////////////////////////////////////////////////////////////////////////////////////
-//       DIVIDE DOWN ARRAYS                                                       //
-//       Add more if you want!                                                    //
-////////////////////////////////////////////////////////////////////////////////////
-
-// classic mode definitions
-
-
-/*
-constexpr uint8_t DIVSIZE = 3;
-
-char divs[DIVSIZE][4]={ {1,3,7,11},
-                        {1,2,4,8},
-                        {1,4,8,16} }; // You could add more divide down arrays here 
-
-
-CovenWaves waveSelects[4] = { CovenWaves::Square, CovenWaves::Square, CovenWaves::Square, CovenWaves::Square };
-*/
-
-////////////////////////////////////////////////////////////////////////////////////
-////////////////////////////////////////////////////////////////////////////////////
-
-//char buttonState = 0;
-//unsigned long int buttonPressTime = 0;
-//int waveSelect = 1;
-int divSelect = 0;
+// TODO: figure if those variables still belong to the global scope
 
 float sweepValue;
 volatile float syncFrequency = 1.; 
 
 
-// draw 8 random values on 9 bits
+// draw 8 random values on 9 bits. Global object because the update is called from the main loop,
+// but values are read within the waveform generators
 CovenDice<8> Dice((0x01<<9)-1);
 
 
-// not sure those ar really useful
+// not sure those are really useful now
 void timerIsr();
 void setupTimers();
 void TCC0_Handler();
@@ -235,43 +223,25 @@ void setup()
 {
   // for debugging purposes - comment out when not necessary
   
+
+  #ifdef __DEBUG__MODE__
   Serial.begin(115200);
   while (!Serial) {}
+  #endif
 
   if (!Presets.load())
     Presets.save();
 
-
-  // Serial.print("div preset[0][0] BEFORE modification: ");
-  // Serial.println(Presets.curr()[0].divider);
-
-  // // Modifie une valeur bien identifiable
-  // Presets.curr()[0].divider = 42.0f;
-  // Presets.save();
-
-  // Serial.print("div preset[0][0] AFTER save: ");
-  // Serial.println(Presets.curr()[0].divider);
-
-  // Serial.println("---> Reset la carte maintenant et regarde si 42.00 persiste <---");
-  // if (!Presets.load())
-  //   Presets.save();
-
-
-  //EEPROM.begin();
   pinMode(1, OUTPUT);
   pinMode(9, OUTPUT);
   pinMode(2, OUTPUT);
   pinMode(3, OUTPUT);
   pinMode(13, OUTPUT); // using pin 13 to check interupt on timer 1
   pinMode(6, INPUT_PULLUP); // pin 7 pushbutton to select waveform
-  //pinMode(A10, INPUT); //used for analogReading sync (cv2) 
   pinMode(10, INPUT); //used for analogReading sync (cv2) 
-  // readSettings();
   randomSeed(analogRead(A8));
 
-  //Serial.begin(9600);
   setupTimers(); //  **this may not be the right location
-  //randomSeed(analogRead(A8));
 }
 
 
@@ -282,16 +252,16 @@ void setup()
 ////////////////////////////////////////////////////////////
 
 
-ButtonState getButtonState(void)
+ButtonState getButtonState(bool getClickTime=false, uint32_t *clickTimeOut = NULL)
 {
-
-
   //static char buttonState = BUTTON_STATE_UP;
   static ButtonState knownState = ButtonState::Released;
-  //static ButtonState prevState = ButtonState::Released;
   static unsigned long int buttonPressTime = 0;
 
-  /*
+  #ifdef __DEBUG__MODE___
+  // debug stuff here
+  static ButtonState prevState = ButtonState::Released;
+
   if (prevState != knownState)
   {
     prevState =knownState;
@@ -325,7 +295,20 @@ ButtonState getButtonState(void)
         Serial.println("Simple_Click");
         break;
     }
-  }*/
+  }
+  #endif
+
+  if (getClickTime)
+  {
+    // small shitty hack to retrieve the last known click time
+
+    #ifdef __DEBUG__MODE___
+    Serial.print("get click time called");
+    #endif
+
+    *clickTimeOut = buttonPressTime;
+    return knownState;
+  }
 
   if ( (knownState==ButtonState::Released) && (digitalRead(6)==LOW) )
   {
@@ -491,7 +474,7 @@ constexpr uint8_t SYNC_DUMMY_CHECKS = 100;
 // pulse as a new train of triggers (basically, the minimum frequency allowed)
 constexpr uint32_t SYNC_MAX_TIME = 4 * 1000000;
 
-// TODO: implement this
+// TODO: implement the handling of slowing input pulses
 
 
 
@@ -515,10 +498,13 @@ public:
     static long unsigned int Time1 = micros();
 
     // read the input
+    #ifdef __SYNC_IS_ANALOG_READ_
     bool SyncUpState = (analogRead(A10) < SYNC_THESH_VALUE); // CV2 pin A10 on XIAO
     // analogRead is rather slow, it's better to replace it with a digitalRead
     // since it's much faster and thus relevant for synchronization
-    // bool SyncUpState = (digitalRead(10) == LOW); // CV2 pin A10 on XIAO
+    #else
+    bool SyncUpState = (digitalRead(10) == LOW); // CV2 pin A10 on XIAO
+    #endif
     
     // all the following is to detect state change
     if (SyncUpState && (syncState==SyncState::Unsync))
@@ -599,6 +585,19 @@ public:
     }
   }
 
+  void setSyncFromTap(uint32_t tapInterval)
+  {
+    #ifdef __DEBUG__MODE__:
+    Serial.println("Sync From Tap Called");
+    #endif
+
+    period = tapInterval * 1000;  // period here is in us while tapInterval is in ms
+    active = true;
+    checksCounter = 0;
+    syncState = SyncState::Unsync;
+  }
+
+
   bool isActive() const
   {
     return active;
@@ -664,22 +663,53 @@ uint16_t max_cv_value = 0;
 
 void loop()
 {
+  // store the number of cycles (mostly for debugging purposes)
   static int loop_cycles = 0;
 
+  // also store the loop starting time, which will be used quite often
+  static uint32_t loop_starting_time_ms = 0;
+  loop_starting_time_ms = millis();
+
   // default values for the interface:
-  static CovenAlgo interfaceMode = CovenAlgo::Classic;
-  static int selectedWave = 0;
+  static CovenInterfaceMode interfaceMode = CovenInterfaceMode::Main;
+  static uint8_t selectedLFO = 0; // -1 means that no LFO is selected : otherwise it's the number of the output 
+  static DivEditMode currDivEditMode = DefaultDivEditMode;
+  static MultEditMode currMultEditMode = DefaultMultEditMode;
+  static uint8_t currManualDivCounter = 0;
+  static uint8_t currManualMultCounter = 0;
+
+
+  static int potValue; // to store the value of the potentiometer
+  static int oldpotValue;
+
 
   // set a clock timer to save the settings regularly
-  static unsigned long lastSettingsSave = millis();
+  static unsigned long lastSettingsSave = loop_starting_time_ms;
+
+  #ifdef __DEBUG__MODE__
   static uint32_t time_since_last_debug_output = millis();
+  // will allow to handle some stuff like getting out of an editing mode, etc
+  static uint32_t time_since_last_button_action = millis();
+  #endif
 
   // the template value <5> is used to smoothe the read values on 2^5=32 values
   // if you want more smoothing, use 6 or 7 (the max). Conversely, less is possible.
   // original CovenLFO version was 50 values, so between 5 and 6
   //static CVInHandler<6> PotReader(A0);
-  static CVInHandler_DualQuantile PotReader(A0);
+  // the CV input is an analogRead filtered with a mean window
   static CVInHandler<5> FreqReader(A4);
+
+  // algorithm for the Pot is different and based on a series of 2 short quantile windows,
+  // and using a quantile higher than the median
+  // this optimization was based on logs where we could notice a lot of low value peaks
+  // that only quantile windows would clean up. This optimization has significatively improved
+  // the result on my device but may need some adaptation on others'
+  static CVInHandler_DualQuantile PotReader(A0);
+
+  // allow the PotReader to be frozen
+  static bool frozenPot = false;
+  static uint16_t frozen_pot_value = 0; // store the value so that even when resuming from frozen pot,
+                                        // the value is changed only if the pot resumes to it's former position
 
 
 
@@ -712,15 +742,14 @@ void loop()
   //       "EEPROM" Save                                //
   //       Store the settings after 60 seconds          //
   ////////////////////////////////////////////////////////
-  if ((millis() - (lastSettingsSave)) > (5000))
+  if ((loop_starting_time_ms - (lastSettingsSave)) > (60000))
   {
     Presets.save();
     // saveSettings();
-    lastSettingsSave = millis();
+    lastSettingsSave = loop_starting_time_ms;
   }
   
   
-
 
   ////////////////////////////////////////////////////////////
   //                 BUTTON HANDLING STUFF                  //
@@ -729,81 +758,424 @@ void loop()
   // get the type of button action with this function
   ButtonState currentButtonState = getButtonState();
 
-  // act accordingly
-  if (currentButtonState == ButtonState::Simple_Click)
+
+  #ifdef __DEBUG__MODE__
+  // debug stuff here
+  static ButtonState prevState = ButtonState::Released;
+
+  if (prevState != currentButtonState)
   {
-    Serial.println("Simple Click received");
-
-    // circulate through the waves
-    if (interfaceMode == CovenAlgo::Classic)
+    prevState = currentButtonState;
+    switch(currentButtonState)
     {
-      // if in classic mode: change all the waves altogether to match the first one
+      case ButtonState::Released:
+        Serial.println("Released");
+        break;
+      case ButtonState::Double_Click:
+        Serial.println("Double_Click");
+        break;
+      case ButtonState::Dbl_Click_Check_HIGH:
+        Serial.println("Dbl_Click_Check_HIGH");
+        break;
+      case ButtonState::Dbl_Click_Check_LOW:
+        Serial.println("Dbl_Click_Check_LOW");
+        break;
+      case ButtonState::Debounce_Check:
+        Serial.println("Debounce_Check");
+        break;
+      case ButtonState::Pressed:
+        Serial.println("Double_Click");
+        break;
+      case ButtonState::Medium_Press:
+        Serial.println("Medium_Press");
+        break;
+      case ButtonState::Long_Press:
+        Serial.println("Long_Press");
+        break;
+      case ButtonState::Simple_Click:
+        Serial.println("Simple_Click");
+        break;
+    }
+  }
+  #endif
 
-      // we have to copy the value because the ++ operator is not compatible with volatile values
-      CovenWaves currW = Presets.curr()[0].wave;
-      ++currW;
 
-      for (uint8_t i=0; i<4; ++i)
+
+
+  #ifdef __DEBUG__MODE__
+  static CovenInterfaceMode prevInterfaceMode = CovenInterfaceMode::LFO_Edit;
+  if (prevInterfaceMode != interfaceMode)
+  {
+    switch(interfaceMode)
+    {
+    case CovenInterfaceMode::Main:
+      Serial.println("just switched to interfaceMode Main");
+      break;
+    case CovenInterfaceMode::LFO_Edit:
+      Serial.println("just switched to interfaceMode LFO_Edit");
+      break;
+    case CovenInterfaceMode::Div_Edit:
+      Serial.println("just switched to interfaceMode Div_Edit");
+      break;
+    case CovenInterfaceMode::Main_Edit:
+      Serial.println("just switched to interfaceMode Main_Edit");
+      break;
+    }
+    prevInterfaceMode = interfaceMode;
+  }
+  #endif
+
+
+
+
+  // boolean to check if the pot value has changed within DivEdit and MainEdit modes
+  // we don't want to take into account the new pot value as soon as the mode is changed,
+  // otherwise we may experience great difficulties setting the dividers
+  static bool potValueHasChanged = false;
+
+
+  switch(interfaceMode)
+  {
+    case CovenInterfaceMode::Main:
+      if (currentButtonState != ButtonState::Undefined)
+        // store the time of action if there's anything, we will use it anyway
+        time_since_last_button_action = loop_starting_time_ms;
+
+      if (currentButtonState == ButtonState::Simple_Click)
       {
-        // stupid copy is to handle the volatile thing
-        // wonder if it's actually useful to declare this as volatile???
-        //CovenWaves currW = Presets.curr()[i].wave;
-        Presets.curr()[i].wave = currW;
+        // simple click : increment the selected LFO
+        selectedLFO+=1;
+        if (selectedLFO>4)
+          selectedLFO = 1;  // don't return to 0, which is no LFO selected. A double-click is there for it
+
+        #ifdef __DEBUG__MODE__
+        Serial.print("Selected LFO: ");
+        Serial.println(selectedLFO);
+        #endif
       }
-    }
-    else if ((interfaceMode == CovenAlgo::Manual_Div) || (interfaceMode==CovenAlgo::Manual_Float))
-    {
-      // probably a good idea to add a class method for incrementing a specific wave instead of this
-      //CovenWaves currW = Presets.curr()[selectedWave].wave;
-      ++Presets.curr()[selectedWave].wave; // = ++currW;
-    }
-  }
-  else if (currentButtonState == ButtonState::Medium_Press)
-  {
-    Serial.println("Medium Press received");
-
-    // medium time press and release to change divisions
-    if (interfaceMode == CovenAlgo::Classic)
-    {      
-      // pausing to show that something has happened
-      delay(400);
-      // TODO : replace this delay by some additional led display
-
-      Presets.next();
-
-      // update the divider and sync infos for the accumulators
-      noInterrupts();
-      // forbidding the interrupts prevents a cycle with divs coming from different settings from happening
-      for (uint8_t i=0; i<4; ++i)
+      else if (currentButtonState == ButtonState::Double_Click)
       {
-        accumulators.setResetInfo(i, static_cast<uint16_t>(Presets.curr()[i].divider * Presets.curr().div), Presets.curr()[i].synced);
+        // 2 cases : we have a selected LFO: reset the selectedLFO value
+        if (selectedLFO>0)
+          selectedLFO = 0;
+        else
+        {
+          // dbl click from within the main interface: resync all lfos
+          accumulators.reSyncAll();
+        }
       }
-      accumulators.reSyncAll();
-      interrupts();
-        
-    }
-    else if ((interfaceMode==CovenAlgo::Manual_Div) || (interfaceMode==CovenAlgo::Manual_Float))
-    {
-      // just change the selected output
-      selectedWave = (selectedWave + 1) % 4;
+      else if (currentButtonState == ButtonState::Medium_Press)
+      {
+        if (selectedLFO==0)
+        {
+          // load the next preset
+          Presets.next();
 
-      // now what we need to do is add the manual mode to the pot handling to change the divisions or stuff like that
-    }
+          // update the divider and sync infos for the accumulators
+          noInterrupts();
+          // forbidding the interrupts prevents a cycle with divs coming from different settings from happening
+          for (uint8_t i=0; i<4; ++i)
+          {
+            accumulators.setResetInfo(i, static_cast<uint16_t>(Presets.curr()[i].divider * Presets.curr().div), Presets.curr()[i].synced);
+          }
+          accumulators.reSyncAll();
+          interrupts();
+        }
+        else
+        {
+          // go into LFO edit mode
+          interfaceMode = CovenInterfaceMode::LFO_Edit;
+        }
+      }
+      else if (currentButtonState == ButtonState::Long_Press)
+      {
+        interfaceMode = CovenInterfaceMode::Main_Edit;
+      }
+      break;
+    
+
+    case CovenInterfaceMode::LFO_Edit:
+      
+      if (currentButtonState != ButtonState::Undefined)
+        // store the time of action if there's anything, in this mode any action counts
+        time_since_last_button_action = loop_starting_time_ms;
+
+      if (currentButtonState == ButtonState::Simple_Click)
+        // cycle through the waveforms for the selected LFO
+        // we count from 1 so we have to subtract 1 to select the proper waveform
+        ++Presets.curr()[selectedLFO-1].wave;
+      else if (currentButtonState == ButtonState::Medium_Press)
+      {
+        // get into div edit mode, and store the pot value
+        interfaceMode = CovenInterfaceMode::Div_Edit;
+      }
+      else if (currentButtonState == ButtonState::Long_Press)
+      {
+        // sets the sync on/off
+        Presets.curr()[selectedLFO-1].synced = ! Presets.curr()[selectedLFO-1].synced;
+        // don't reset the synchronization, the dbl click will be used for that
+      }
+      else if (currentButtonState == ButtonState::Double_Click)
+      {
+        // leave the LFO edit mode and resume to the main screen
+        interfaceMode = CovenInterfaceMode::Main;
+      }
+
+      break;
+
+
+    case CovenInterfaceMode::Div_Edit:
+
+      // as long as we're in this mode, the pot is frozen
+      // it will unfreeze if the value is close enough to the previous one (in normal mode)
+      frozenPot = true;
+
+      if (currentButtonState != ButtonState::Undefined)
+        // store the time of action if there's anything, in this mode any action counts
+        time_since_last_button_action = loop_starting_time_ms;
+
+      if (currentButtonState == ButtonState::Medium_Press)
+      {
+        // cycle through the pot interpretations
+        ++currDivEditMode;
+      }
+      else if (currentButtonState == ButtonState::Simple_Click)
+      {
+        // if it's the first click, start from 1 div, then just add 1.
+        // this also deactivates the pot reading
+        currManualDivCounter += 1;
+        Presets.curr()[selectedLFO-1].divider = currManualDivCounter;
+      }
+      else if (currentButtonState == ButtonState::Double_Click)
+      {
+        // leave the Div edit mode and resume to the LFO edit screen
+        interfaceMode = CovenInterfaceMode::LFO_Edit;
+
+        // also reset the DivEditMode value (or else it may be difficult to know which mode we're in)
+        currDivEditMode = DefaultDivEditMode;
+
+        // reset the pot has changed check
+        potValueHasChanged = false;
+
+        // and reset the manual div counter (this will allow the next )
+        currManualDivCounter = 0;
+        break;  // prevent from reading the pot value
+      }
+
+      if (currManualDivCounter==0)
+      {
+        // no click has been recorded at all, read the pot and get the value from there
+        uint16_t specialPotValue = PotReader.readCV();
+        static float prevDivValue;
+
+        if (!potValueHasChanged)
+        {
+          // allows us to determine if the value has changed. It's useful for resetting the timer verifying if the user is performing an action
+          prevDivValue = Presets.curr()[selectedLFO-1].divider;
+
+          // check if the pot has been moved. If so, take the values into account
+          if ((specialPotValue-CVInHandler_Unfreeze_threshold > potValue) || (specialPotValue+CVInHandler_Unfreeze_threshold < potValue))
+          {
+            potValueHasChanged = true;
+          }
+        }
+        if (potValueHasChanged)
+        {
+          
+          float newDivValue;
+          switch (currDivEditMode)
+          {
+            case DivEditMode::DivInt:
+              // pot goes from 1 to 16. 0 -> 15 is encoded on 4 bits and the pot value is 10 bits so >>6 should provide the value
+              newDivValue = 1.0f + (specialPotValue >> 6);
+              break;
+            case DivEditMode::DivFloat:
+              // from 1 to 64 but this time it's not a bitshift
+              newDivValue = 1.0f + ((float) specialPotValue / 16.0f);
+              break;
+            case DivEditMode::DivPow:
+              // from 2^0 to 2^6
+              {
+                uint16_t shift = specialPotValue / 146;
+                if (shift>6)
+                  shift = 6;
+                newDivValue = 0x01 << shift;
+              }
+              
+              break;
+            case DivEditMode::DivPrime:
+              newDivValue = DivEditPrimeValues[(specialPotValue >> 7)];
+              break;
+          }
+          // applying the new div value
+          Presets.curr()[selectedLFO-1].divider = newDivValue;
+
+          if (newDivValue != prevDivValue)
+          {
+            prevDivValue = newDivValue;
+            // also reset the inaction counter
+            time_since_last_button_action = loop_starting_time_ms;
+          }
+        }
+
+      }
+
+      break;
+      
+    case CovenInterfaceMode::Main_Edit:
+
+      // as long as we're in this mode, the pot is frozen
+      // it will unfreeze if the value is close enough to the previous one (in normal mode)
+      frozenPot = true;
+
+      if (currentButtonState != ButtonState::Undefined)
+      {
+        // store the time of action if there's anything, in this mode any action counts
+        // don't forget that a pot action also has to be counted
+        time_since_last_button_action = loop_starting_time_ms;
+      }
+
+      if (currentButtonState == ButtonState::Medium_Press)
+      {
+        // cycle through the pot interpretations
+        ++currMultEditMode;
+      }
+      else if (currentButtonState == ButtonState::Simple_Click)
+      {
+        // values for the tap tempo algorithm
+        static uint32_t last_tap_time = 0;
+        static uint32_t last_tap_interval = 0;
+
+        /*
+        #ifdef __DEBUG__MODE__
+        Serial.println("tap tempo called");
+        Serial.print("last_tap_time=");
+        Serial.println(last_tap_time);
+        Serial.print("last_tap_interval=");
+        Serial.println(last_tap_interval);
+        Serial.print("loop_starting_time_ms=");
+        Serial.println(loop_starting_time_ms);
+        #endif
+        */
+
+        if ((last_tap_time==0) || (loop_starting_time_ms - last_tap_time > 2000))
+        {
+          // we never recorded a tap tempo or the interval is too large and we reset
+          last_tap_interval = 0;
+          // use the hack to retrieve the last button click time
+          ButtonState nvmnd = getButtonState(true, &last_tap_time);
+        }
+        else
+        {
+          // already a tap tempo recorded
+          uint32_t prev_tap = last_tap_time;
+          ButtonState nvmnd = getButtonState(true, &last_tap_time);
+          
+          if (last_tap_interval == 0)
+          {
+            // this is only the second tap, store the difference
+            last_tap_interval = last_tap_time - prev_tap;
+          }
+          else
+          {
+            // we have already an interval and we have a new tap
+            // the actual tempo will be the mean from the previous interval and the current one
+            uint32_t new_tap_interval = last_tap_time - prev_tap;
+            uint32_t mean_interval = (new_tap_interval + last_tap_interval) >> 1;
+            last_tap_interval = new_tap_interval;
+
+            // last thing to do is to "hack" the sync system so that it uses this tap value
+            sync.setSyncFromTap(mean_interval);
+
+            // we have to modify the frequency manually
+            syncFrequency = 1000000 / static_cast<float>(sync.getPeriod());
+
+            // also, if it's the first time, resync all
+            if (sync.getSyncCounter()==0)
+              accumulators.reSyncAll();
+          }
+        }
+      }
+      else if (currentButtonState == ButtonState::Double_Click)
+      {
+        // leave the Main edit mode and resume to the LFO edit screen
+        interfaceMode = CovenInterfaceMode::Main;
+
+        // reset the pot has changed check
+        potValueHasChanged = false;
+        // also reset the DivEditMode value (or else it may be difficult to know which mode we're in)
+        currMultEditMode = DefaultMultEditMode;
+        // no manual counter here
+        // release the pot interception
+        break;  // prevent from reading the pot value
+      }
+      else if (currentButtonState == ButtonState::Long_Press)
+      {
+        // cycle through the cv mult sensitivity values
+        ++Presets.curr().cvSense;
+
+        break;  // prevent from reading the pot value
+      }
+
+      // read the pot and get the value from there
+      uint16_t specialPotValue = PotReader.readCV();
+      static float prevMultValue;
+
+      if (!potValueHasChanged)
+      {
+        // allows us to determine if the value has changed. It's useful for resetting the timer verifying if the user is performing an action
+        prevMultValue = Presets.curr().div;
+
+        // check if the pot has been moved. If so, take the values into account
+        if ((specialPotValue-CVInHandler_Unfreeze_threshold > potValue) || (specialPotValue+CVInHandler_Unfreeze_threshold < potValue))
+        {
+          potValueHasChanged = true;
+        }
+      }
+      if (potValueHasChanged)
+      {
+        float newMultValue;
+        switch (currMultEditMode)
+        {
+          case MultEditMode::MultInt:
+            // pot goes from 1 to 16. 0 -> 15 is encoded on 4 bits and the pot value is 10 bits so >>6 should provide the value
+            newMultValue = 1.0f + (specialPotValue >> 6);
+            break;
+          case MultEditMode::MultPow:
+            // from 2^0 to 2^5
+            {
+              uint16_t shift = specialPotValue / 170;
+              if (shift>5)
+                shift = 5;
+              newMultValue = 0x01 << shift;
+            }
+            break;
+          case MultEditMode::MultPrime:
+            newMultValue = DivEditPrimeValues[(specialPotValue >> 7)];
+            break;
+        }
+        // applying the new div value
+        Presets.curr().div = newMultValue;
+
+        if (newMultValue != prevMultValue)
+        {
+          prevMultValue = newMultValue;
+          // also reset the inaction counter
+          time_since_last_button_action = loop_starting_time_ms;
+        }
+      }
+
+      break;
+      
   }
-  else if (currentButtonState == ButtonState::Long_Press)
-  {
-    Serial.println("Long Press received");
 
-    // change the interface mode
-    ++interfaceMode; // = (interfaceMode + 1) % ALGOS_Number;
 
-    if ((interfaceMode==CovenAlgo::Manual_Div) || (interfaceMode==CovenAlgo::Manual_Float))
-      // we just switched to the manual mode, selectedWave has to be the first one
-      selectedWave = 0;
-  }
-  else if (currentButtonState == ButtonState::Double_Click)
+  if (   ( (interfaceMode!=CovenInterfaceMode::Main) || (selectedLFO>0) )
+      && (loop_starting_time_ms - time_since_last_button_action > InactivityTimeBeforeResumingToMain) )
   {
-    Serial.println("Double Click received");
+    // we have spent too much time without any action. Return to the main screen with no selected LFO
+    interfaceMode = CovenInterfaceMode::Main;
+    selectedLFO = 0;
   }
 
 
@@ -821,27 +1193,66 @@ void loop()
    
   float tempphasor;
   int cv1Value; // to store value of cv1 (Frequency)
-  static int potValue; // to store the value of the potentiometer
-  static int oldpotValue; 
-
-  // read the potentiometer value
-  // the value is smoothed with PotReader
-  potValue = PotReader.readCV(); //filterGet(POT);
-
-  // if (PotReader.isLocked())
-  //   Serial.println("pot value locked");
 
 
+  #ifdef __DEBUG__MODE__
+  static bool previouslyFrozen = false;
+  if (frozenPot != previouslyFrozen)
+  {
+    if (frozenPot)
+      Serial.println("just froze the pot");
+    if (!frozenPot)
+      Serial.println("just unfroze the pot");
+    previouslyFrozen = frozenPot;
+  }
+  #endif
+
+
+
+  if (!frozenPot)
+  {
+    // normal behavior, read the pot value
+    // read the potentiometer value
+    // the value is smoothed with PotReader
+    potValue = PotReader.readCV();
+  }
+  else if ((interfaceMode==CovenInterfaceMode::LFO_Edit) || (interfaceMode==CovenInterfaceMode::Main))
+  {
+    // pot is frozen but we have resumed to normal behaviour,
+    // read the pot value again and unfreeze when we're close enough to the old pot value
+    uint16_t newPotValue = PotReader.readCV();
+
+    if ((newPotValue-CVInHandler_Unfreeze_threshold<=potValue) && (newPotValue+CVInHandler_Unfreeze_threshold>=potValue))
+    {
+      // close enough, unfreeze
+      potValue = newPotValue;
+      frozenPot = false;
+    }
+  }
+  else
+  {
+    // special behaviour requested in DivEdit / MainEdit modes
+    uint16_t specialPotValue = PotReader.readCV();
+  }
+
+
+  
   // DEBUG STUFF
+  #ifdef __DEBUG__MODE__
   if (potValue < min_pot_value)
     min_pot_value = potValue;
   if (potValue > max_pot_value)
     max_pot_value = potValue;
+  #endif
   // END OF DEBUG STUFF
 
 
+  // get out of sync mode if we haven't received a pulse for a long time and the pot has been moved
   if (sync.isActive())
+  {
     sync.checkSyncMode(potValue);
+  }
+    
 
 
 
@@ -856,36 +1267,59 @@ void loop()
   }
   else
   {
+    // read the frequency associated with the current pot position on the LUT table
     float potFreq = pgm_read_float_near(hzcurve + potValue);
 
-    
-
-    // int totalcv = potValue;
-
     // read the freq cv value (useless when in sync mode)
-    // the value is smoothed with filterPut (accumulates the readings) and filterGet (computes a mean)
-    cv1Value = FreqReader.readCV(); //filterGet(FREQ);
+    // the value is smoothed by the reader. We don't use the median system but a mean window for now
+    // TODO: in the future, look how this analogRead is behaving
+    cv1Value = FreqReader.readCV();
 
     // DEBUG STUFF
+    #ifdef __DEBUG__MODE__
     if (cv1Value < min_cv_value)
       min_cv_value = cv1Value;
     if (cv1Value > max_cv_value)
       max_cv_value = cv1Value;
+    #endif
     // END OF DEBUG STUFF
     
     // at this stage, a -12V CV corresponds to +3.3V (1023 as an analog read) on the XIAO (Because of the inverting op-amp)
+    // and a +12V corresponds to a +0V input (0 as an analog read)
     // we center the value around 0
     
     cv1Value = 1023 - cv1Value; // so we want to invert it (making -12V correspond to 0V on the XIAO)
     //cv1Value = cv1Value - 512;  //at this point cv1Value contains between -512 and +511 (this line used to center values around zero)
     //cv1Value = cv1Value - 565;  //at this point cv1Value contains between -512 and +511 (this line used to center values around zero)
     
-    // float cv_multiplier = pgm_read_float_near(hzcurve + potValue);
+    uint8_t cv_scaler_bit_depth = 2;
 
-    constexpr uint8_t cv_scaler_bit_depth = 2;
-      // 1 bit of scaling is cv can affect main frequency from approx /2 to *2
-    
-    // cv value is encoded on 10 bits
+    switch(Presets.curr().cvSense)
+    {
+      case MultSensitivity::Sensitivity_1bit:
+        cv_scaler_bit_depth = 1;  // from /2 to *2
+        break;
+      case MultSensitivity::Sensitivity_2bits:
+        cv_scaler_bit_depth = 2;  // from /4 to *4
+        break;
+      case MultSensitivity::Sensitivity_3bits:
+        cv_scaler_bit_depth = 3;  // from /8 to *8, probably useless actually
+        break;
+      case MultSensitivity::Sensitivity_12Volts:
+        // this one is specific because we also need to perform an operation on the values to correspond to 1V/oct = /12 to *12
+        cv_scaler_bit_depth = 4;
+        // the idea is that we apply a multiplier to have a scale of +-12V = 24v span over a 32 multiplier representation,
+        // which is easier to handle
+        // the operation is actually easy: we add half the value and an offset so that it's centered as it should
+        // (the former 512 value is now at 1024) : 512 + 512>>1 + 512>>1 = 512<<1;
+        cv1Value += (cv1Value >> 1) + 0xFF;
+        break;
+    }
+
+    // the math is the following:
+    // we separate the scaler values into float and int values
+    // int part will correspond to a bit shift, and the float part to a log computation
+    // the log part is stored into a LUT so that we don't have 
 
     // retrieve the floating part on 10 - cv_scaler_bit_depth bits
     uint16_t cv_float_part_idx = cv1Value & ((0x01 << (10 - cv_scaler_bit_depth)) - 1);
@@ -897,31 +1331,12 @@ void loop()
     uint16_t cv_int_part = cv1Value >> (10 - cv_scaler_bit_depth);
 
     // calculation will be 2^cv_int_part * lut(cv_float_part)
-
     float cv_frac = pgm_read_float_near(pow2curve + cv_float_part_idx);
 
+    // just build a new float from the calculated float part and the int part
     float cv_multiplier = ldexpf(cv_frac, (int) cv_int_part - cv_scaler_bit_depth);
 
     sweepValue = cv_multiplier * potFreq;
-    //cv1Value = 0;
-
-    /*
-    // the device is self-clocked
-    if ( (cv1Value > 20) || (cv1Value < -20) ) 
-    {
-      // Don't want the frequency cv input to be considered if it is close to 0 (+/- 20)
-      // (actually, is it that relevant???)
-      totalcv += cv1Value;
-      if (totalcv < 0)
-        totalcv = 0;
-      else if (totalcv > 1023)
-        totalcv = 1023;
-    }
-      
-    // read the frequency value in the antilog.h table.
-    // hzcurve is a lut table, so +totalcv provides the position in the table
-    sweepValue = pgm_read_float_near(hzcurve + totalcv);
-    */
   }
 
   // testing the value of HZPHASOR, we force the main clock to be 1 Hz
@@ -942,28 +1357,10 @@ void loop()
   Dice.draw();
 
 
+  #ifdef __DEBUG__MODE__
+  // DEBUGGING DISPLAY STUFF
   static bool first_display = true;
 
-  
-  /*
-  // DEBUGGING DISPLAY STUFF
-  if (millis()-1000 > time_since_last_debug_output)
-  {
-    uint32_t record_time_since_last_debug_output = time_since_last_debug_output;
-    time_since_last_debug_output = millis();
-
-    record_time_since_last_debug_output = time_since_last_debug_output - record_time_since_last_debug_output;
-
-    noInterrupts();
-    // just gathering the data in copy to break the interrupt cycles as shortly as possible
-    uint32_t total_time_spent_in_TCC0_cpy = _debug_total_time_spent_in_TCC0;
-    _debug_total_time_spent_in_TCC0 = 0;
-    uint32_t max_time_spent_in_TCC0_cpy = _debug_max_time_spent_in_TCC0;
-    _debug_max_time_spent_in_TCC0 = 0;
-    uint32_t calls_to_TCC0_cpy = _debug_number_of_calls_to_TCC0;
-    _debug_number_of_calls_to_TCC0 = 0;
-    interrupts();
-    */
   if (false)
   {
     if (first_display)
@@ -973,7 +1370,6 @@ void loop()
       first_display = false;
     }
 
-    /*
     Serial.print(PotReader.lastReadingTime());
     Serial.print(",");
     Serial.print(PotReader.lastReadValue());
@@ -983,38 +1379,9 @@ void loop()
     Serial.print(potValue);
     Serial.print(",");
     Serial.println(PotReader.isLocked());
-    */
-
-    /*
-    Serial.print(record_time_since_last_debug_output);
-    Serial.print(",");
-    Serial.print(loop_cycles);
-    Serial.print(",");
-    Serial.print(total_time_spent_in_TCC0_cpy);
-    Serial.print(",");
-    Serial.print(max_time_spent_in_TCC0_cpy);
-    Serial.print(",");
-    Serial.print(calls_to_TCC0_cpy);
-    Serial.print(",");
-    Serial.print(min_pot_value);
-    Serial.print(",");
-    Serial.print(max_pot_value);
-    Serial.print(",");
-    Serial.print(min_cv_value);
-    Serial.print(",");
-    Serial.println(max_cv_value);
-
-    min_pot_value = 0x01<<10;
-    max_pot_value = 0;
-
-    min_cv_value = 0x01<<10;
-    max_cv_value = 0;
-
-    loop_cycles = 0;
-    */
   }
   // END OF DEBUGGING DISPLAY STUFF
-  
+  #endif
 
   ++loop_cycles;
 }
@@ -1296,6 +1663,7 @@ void TCC0_Handler()
     REG_TCC0_CC3 = generator(accumulators.getAccValue(2), Presets.curr()[2].wave, 2, (rst_flags & 0b00000100));
     REG_TCC0_CC1 = generator(accumulators.getAccValue(3), Presets.curr()[3].wave, 3, (rst_flags & 0b00001000));
 
+    #ifdef __DEBUG__MODE__
     // DEBUG STUFF
     uint32_t time_spent = micros() - tcc0_start_time;
 
@@ -1304,6 +1672,7 @@ void TCC0_Handler()
       _debug_max_time_spent_in_TCC0 = time_spent;
     ++_debug_number_of_calls_to_TCC0;
     // END OF DEBUG STUFF
+    #endif
 
     // reset the interruption flag
     TCC0->INTFLAG.bit.CNT = 1;
@@ -1353,62 +1722,3 @@ void TCC1_Handler()
 }
 */
 
-
-/*
-void readSettings (void)
-{
-  char x;
-  char c = 'S';
-  int y = 1;
-  int z = static_cast<int>(CovenWaves::Square);
-
-  init_storage.read(x);
-
-  if (x == 'S')  //S means eeprom has been initialized.
-  {
-    wave_storage.read(z);
-    for (size_t i=0; i<4; i++)
-      Presets.curr()[i].wave = static_cast<CovenWaves>(z);
-    //wave_storage.read(waveSelects[1]);
-    //wave_storage.read(waveSelects[2]);
-    //wave_storage.read(waveSelects[3]);
-    div_storage.read(divSelect);
-  }
-  else
-  {
-    //we initialize, no 'S' found
-    init_storage.write(c);  //use variables because this library hates constants
-    wave_storage.write(z);
-    div_storage.write(y);
-    divSelect = 0;
-    //waveSelect = 1;
-    
-    for (size_t i=0; i<4; i++)
-      Presets.curr()[i].wave = static_cast<CovenWaves>(z);
-
-    for (uint8_t i=0; i<4; ++i)
-    {
-      accumulators.setResetInfo(i, static_cast<uint16_t>(Presets.curr()[i].divider * Presets.curr().div), Presets.curr()[i].synced);
-    }
-
-  }
-}
-
-
-void saveSettings (void)
-{
-  int x;
-
-  // only store the value if it's different from the previous stored value
-  wave_storage.read(x);
-  if (x != static_cast<int>(Presets.curr()[0].wave))
-  {
-    x = static_cast<int>(Presets.curr()[0].wave);
-    wave_storage.write(x);  // <-- save the waveSelect 
-  }
-
-  div_storage.read(x);
-  if (x != divSelect)
-    div_storage.write(divSelect);  // <-- save the divSelect  
-}
-*/

@@ -27,6 +27,16 @@ enum class CovenWaves: uint8_t {
     Count
 };
 
+// allows us to cycle simply between the waves by simply doing ++ind; where ind is of CovenWave type
+inline CovenWaves& operator++(CovenWaves& w)
+{
+    w = static_cast<CovenWaves>(
+        (static_cast<uint8_t>(w) + 1) %
+         static_cast<uint8_t>(CovenWaves::Count)
+    );
+    return w;
+}
+
 
 
 // timings in milliseconds to distinguish between different types of presses
@@ -51,6 +61,8 @@ enum class ButtonState : uint8_t {
 };
 
 
+constexpr uint32_t InactivityTimeBeforeResumingToMain = 15000;  // in ms
+
 enum class CovenInterfaceMode: uint8_t {
     Main,
     LFO_Edit,
@@ -60,6 +72,78 @@ enum class CovenInterfaceMode: uint8_t {
 
 
 
+// We leave Count at the end to make cycling through the modes simpler
+
+
+enum class DivEditMode: uint8_t {
+    DivInt,
+    DivFloat,
+    DivPow,
+    DivPrime,
+    Count
+};
+
+const float DivEditPrimeValues[8] = { 1.0f, 2.0f, 3.0f, 5.0f, 7.0f, 11.0f, 13.0f, 17.0f };
+
+
+constexpr DivEditMode DefaultDivEditMode = DivEditMode::DivInt;
+
+inline DivEditMode& operator++(DivEditMode& a)
+{
+    a = static_cast<DivEditMode>(
+        (static_cast<uint8_t>(a) + 1) %
+         static_cast<uint8_t>(DivEditMode::Count)
+    );
+    return a;
+}
+
+
+enum class MultEditMode: uint8_t {
+    MultInt,
+    MultPow,
+    MultPrime,
+    Count
+};
+
+constexpr MultEditMode DefaultMultEditMode = MultEditMode::MultPow;
+
+inline MultEditMode& operator++(MultEditMode& a)
+{
+    a = static_cast<MultEditMode>(
+        (static_cast<uint8_t>(a) + 1) %
+         static_cast<uint8_t>(MultEditMode::Count)
+    );
+    return a;
+}
+
+
+
+
+// how much the input Freq CV In affects the main frequency
+
+enum class MultSensitivity: uint8_t {
+    Sensitivity_1bit,       // the range of cv in values goes from /2 to *2 (1 bit in the mult process)
+    Sensitivity_2bits,      // multiplier is 2 bits
+    Sensitivity_3bits,
+    Sensitivity_12Volts,     // calculated to be 1V/Oct sensitivity
+    Count
+};
+
+constexpr MultSensitivity DefaultMultSensitivity = MultSensitivity::Sensitivity_2bits;
+
+inline MultSensitivity& operator++(MultSensitivity& a)
+{
+    a = static_cast<MultSensitivity>(
+        (static_cast<uint8_t>(a) + 1) %
+         static_cast<uint8_t>(MultSensitivity::Count)
+    );
+    return a;
+}
+
+
+
+
+/*
 // always leave Count at the end. It's only used to cycle simply through the algos
 enum class CovenAlgo: uint8_t {
     Classic,
@@ -67,7 +151,6 @@ enum class CovenAlgo: uint8_t {
     Manual_Float,
     Count
 };
-
 
 // this bit of code allow us to simply cycle through Algos by simply doing ++ind; where ind is of CovenAlgo type
 inline CovenAlgo& operator++(CovenAlgo& a)
@@ -78,18 +161,9 @@ inline CovenAlgo& operator++(CovenAlgo& a)
     );
     return a;
 }
+*/
 
 
-
-// allows us to cycle simply between the waves by simply doing ++ind; where ind is of CovenWave type
-inline CovenWaves& operator++(CovenWaves& w)
-{
-    w = static_cast<CovenWaves>(
-        (static_cast<uint8_t>(w) + 1) %
-         static_cast<uint8_t>(CovenWaves::Count)
-    );
-    return w;
-}
 
 
 // sync handling stuff
@@ -117,10 +191,11 @@ struct SingleLFOSettings {
 // Class to store the 4 LFO settings + the main clock divider, also a float
 class CovenSettings {
 public:
-    CovenSettings(std::array<SingleLFOSettings,4> settings, float d=1.0f)
-        : lfos(settings), div(d)  {}
+    CovenSettings(std::array<SingleLFOSettings,4> settings, float d=1.0f, MultSensitivity s=DefaultMultSensitivity)
+        : lfos(settings), div(d), cvSense(s)  {}
 
     float div;  // main clock divider (actually, multiplies the frequency)
+    MultSensitivity cvSense;
 
     SingleLFOSettings&       operator[](size_t i)       { return lfos[i]; }
     const SingleLFOSettings& operator[](size_t i) const { return lfos[i]; }
@@ -413,6 +488,8 @@ constexpr size_t CVInHandler_DualQuantile_quant_2 = 3;
 constexpr uint32_t CVInHandler_DualQuantile_lock_time = 4000;
 constexpr uint32_t CVInHandler_DualQuantile_unlock_time = 18;
 constexpr uint16_t CVInHandler_DualQuantile_lock_window = 3;
+
+constexpr int16_t CVInHandler_Unfreeze_threshold = 5;
 
 
 
